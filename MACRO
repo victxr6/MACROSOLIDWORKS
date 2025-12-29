@@ -1,0 +1,229 @@
+Option Explicit
+
+' Variable global para recordar la última ubicación usada
+Dim ultimaRuta As String
+
+Dim swApp As SldWorks.SldWorks
+Dim swModel As SldWorks.ModelDoc2
+
+
+' ============================================
+' MACRO PRINCIPAL
+' ============================================
+Sub main()
+
+    Set swApp = Application.SldWorks
+    Set swModel = swApp.ActiveDoc
+
+    If swModel Is Nothing Then
+        MsgBox "No hay documento abierto"
+        Exit Sub
+    End If
+
+    ' Guardar el archivo antes de continuar
+    swModel.Save3 0, 0, 0
+
+    If swModel.GetType <> swDocDRAWING Then
+        MsgBox "Este macro solo funciona en dibujos."
+        Exit Sub
+    End If
+
+    ' Seleccionar carpeta
+    Dim carpetaDestino As String
+    carpetaDestino = SeleccionarCarpeta()
+
+    If carpetaDestino = "" Then
+        MsgBox "No seleccionaste carpeta."
+        Exit Sub
+    End If
+
+    ' Exportar BOM y PDF
+    ExportarBOM carpetaDestino
+    ExportarPDF carpetaDestino
+
+    MsgBox "PDF y Excel guardados correctamente en:" & vbCrLf & carpetaDestino, vbInformation
+
+End Sub
+
+
+' ============================================
+' SELECCIONAR CARPETA
+' ============================================
+Function SeleccionarCarpeta() As String
+
+    Dim shell As Object
+    Set shell = CreateObject("Shell.Application")
+
+    Dim carpeta As Object
+    Set carpeta = shell.BrowseForFolder(0, "Selecciona carpeta destino:", 0, ultimaRuta)
+
+    If carpeta Is Nothing Then
+        SeleccionarCarpeta = ""
+    Else
+        ultimaRuta = carpeta.Self.Path
+        SeleccionarCarpeta = ultimaRuta
+    End If
+
+End Function
+
+
+' ============================================
+' FUNCIÓN DE NOMBRE ESTÁNDAR
+' ============================================
+Function ObtenerNombreEstandar(tipoArchivo As String) As String
+
+    Dim baseName As String
+    Dim fechaHoy As String
+    Dim revision As String
+
+    baseName = swModel.GetTitle
+    If InStrRev(baseName, ".") > 0 Then
+        baseName = Left(baseName, InStrRev(baseName, ".") - 1)
+    End If
+
+    fechaHoy = Format(Date, "yyyy-mm-dd")
+    revision = "REV-A"
+
+    ObtenerNombreEstandar = fechaHoy & "__" & baseName & "__" & revision & "__" & tipoArchivo
+
+End Function
+
+
+' ============================================
+' EXPORTAR BOM A EXCEL
+' ============================================
+Sub ExportarBOM(carpetaDestino As String)
+
+    Dim swDraw As SldWorks.DrawingDoc
+    Dim swView As SldWorks.View
+    Dim swAnn As SldWorks.Annotation
+    Dim swBomAnn As SldWorks.BomTableAnnotation
+    Dim vAnns As Variant
+
+    Dim xlApp As Object, xlBook As Object, xlSheet As Object
+    Dim i As Long, j As Long
+    Dim nFilas As Long, nColumnas As Long
+    Dim texto As String
+
+    Dim colClave As Long
+    Dim encontradaClave As Boolean
+    colClave = -1
+    encontradaClave = False
+
+    On Error GoTo ErrHandler
+
+    Set swDraw = swModel
+    Set swView = swDraw.GetFirstView
+
+    ' Buscar tabla BOM
+    Do While Not swView Is Nothing
+        vAnns = swView.GetAnnotations
+
+        If Not IsEmpty(vAnns) Then
+            For i = 0 To UBound(vAnns)
+                Set swAnn = vAnns(i)
+                If swAnn.GetType = 14 Then
+                    Set swBomAnn = swAnn.GetSpecificAnnotation
+                    Exit Do
+                End If
+            Next
+        End If
+
+        Set swView = swView.GetNextView
+    Loop
+
+    If swBomAnn Is Nothing Then
+        MsgBox "No se encontró ninguna tabla BOM en el dibujo."
+        Exit Sub
+    End If
+
+    nFilas = swBomAnn.RowCount
+    nColumnas = swBomAnn.ColumnCount
+
+    ' Buscar columna CLAVE
+    For j = 0 To nColumnas - 1
+        texto = Trim(UCase(CStr(swBomAnn.Text(0, j))))
+        If texto = "CLAVE" Or texto = "KEY" Then
+            colClave = j
+            encontradaClave = True
+            Exit For
+        End If
+    Next j
+
+    ' Crear Excel
+    Set xlApp = CreateObject("Excel.Application")
+    xlApp.Visible = False
+    Set xlBook = xlApp.Workbooks.Add
+    Set xlSheet = xlBook.Sheets(1)
+
+    Dim filaExcel As Long
+    filaExcel = 1
+
+    If encontradaClave Then
+        For j = 0 To nColumnas - 1
+            xlSheet.Cells(filaExcel, j + 1).Value = swBomAnn.Text(0, j)
+        Next j
+        filaExcel = filaExcel + 1
+
+        For i = 1 To nFilas - 1
+            Dim claveCelda As String
+            claveCelda = Trim(CStr(swBomAnn.Text(i, colClave)))
+            If claveCelda <> "" Then
+                For j = 0 To nColumnas - 1
+                    xlSheet.Cells(filaExcel, j + 1).Value = swBomAnn.Text(i, j)
+                Next j
+                filaExcel = filaExcel + 1
+            End If
+        Next i
+    Else
+        For i = 0 To nFilas - 1
+            For j = 0 To nColumnas - 1
+                xlSheet.Cells(i + 1, j + 1).Value = swBomAnn.Text(i, j)
+            Next j
+        Next i
+    End If
+
+    xlSheet.Columns.AutoFit
+
+    Dim nombreXLSX As String
+    nombreXLSX = carpetaDestino & "\" & ObtenerNombreEstandar("LISTA_DE_MATERIALES") & ".xlsx"
+
+    xlBook.SaveAs nombreXLSX
+    xlBook.Close False
+    xlApp.Quit
+
+    MsgBox "BOM exportado a:" & vbCrLf & nombreXLSX, vbInformation
+    Exit Sub
+
+ErrHandler:
+    MsgBox "Error al exportar BOM: " & Err.Description, vbCritical
+    On Error Resume Next
+    If Not xlBook Is Nothing Then xlBook.Close False
+    If Not xlApp Is Nothing Then xlApp.Quit
+    On Error GoTo 0
+
+End Sub
+
+
+' ============================================
+' EXPORTAR PDF
+' ============================================
+Sub ExportarPDF(carpetaDestino As String)
+
+    Dim pdfName As String
+    Dim swExportPDFData As SldWorks.ExportPdfData
+
+    Set swExportPDFData = swApp.GetExportFileData(1)
+
+    pdfName = carpetaDestino & "\" & ObtenerNombreEstandar("PLANO") & ".pdf"
+
+    On Error GoTo ErrPDF
+    swModel.Extension.SaveAs pdfName, 0, 0, swExportPDFData, 0, 0
+    Exit Sub
+
+ErrPDF:
+    MsgBox "Error al exportar PDF: " & Err.Description, vbCritical
+
+End Sub
+
+
